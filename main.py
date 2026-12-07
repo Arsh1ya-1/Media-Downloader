@@ -9,7 +9,11 @@ from pathlib import Path
 import yt_dlp
 import imageio_ffmpeg
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -28,12 +32,19 @@ PORT = int(os.getenv("PORT", "10000"))
 WEBHOOK_PATH = os.getenv("WEBHOOK_PATH", "telegram")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", secrets.token_urlsafe(32))
 
+# Required public channel for membership checks
+REQUIRED_CHANNEL = "@AyiBots"
+CHANNEL_URL = "https://t.me/AyiBots"
+
 COOKIE_FILE = "/etc/secrets/youtube_cookies.txt"
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 MAX_FILE_SIZE = 49 * 1024 * 1024
 
 # Optional: set PROXY_URL in Render to route yt-dlp through a proxy.
 PROXY_URL = os.getenv("PROXY_URL")
+
+JOIN_CALLBACK = "membership:join"
+CHECK_CALLBACK = "membership:check"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -98,7 +109,7 @@ def load_cookies(options, folder):
 
 
 def friendly_error(error):
-    """Convert common yt-dlp errors into user-friendly English messages."""
+    """Return a short, user-friendly English error message."""
     text = str(error)
 
     if "Sign in to confirm" in text or "not a bot" in text:
@@ -125,10 +136,65 @@ def friendly_error(error):
     )
 
 
-# ================= START =================
+def membership_keyboard():
+    """Buttons shown when the user has not joined the required channel."""
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "📢 Join @AyiBots",
+                    url=CHANNEL_URL,
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    "✅ I’ve Joined — Check Again",
+                    callback_data=CHECK_CALLBACK,
+                )
+            ],
+        ]
+    )
+
+
+async def is_member(update, context):
+    """Check whether the current user belongs to the required channel."""
+    user = update.effective_user
+    if not user:
+        return False
+
+    try:
+        member = await context.bot.get_chat_member(
+            chat_id=REQUIRED_CHANNEL,
+            user_id=user.id,
+        )
+        return member.status in ("member", "administrator", "creator")
+    except Exception:
+        logger.exception("Could not check membership in %s", REQUIRED_CHANNEL)
+        return False
+
+
+async def require_membership(update, context):
+    """Allow members through; otherwise show the join prompt."""
+    if await is_member(update, context):
+        return True
+
+    message = update.effective_message
+    if message:
+        await message.reply_text(
+            "🔒 To use AyiMediaDownloader, please join our channel first:\n"
+            "@AyiBots\n\n"
+            "After joining, tap “I’ve Joined — Check Again”.",
+            reply_markup=membership_keyboard(),
+        )
+
+    return False
+
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message:
+        return
+
+    if not await require_membership(update, context):
         return
 
     await update.message.reply_text(
@@ -143,7 +209,34 @@ Other websites supported by yt-dlp may also work."""
     )
 
 
-# ================= DOWNLOAD INFO =================
+async def membership_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+):
+    query = update.callback_query
+    await query.answer()
+
+    if query.data == JOIN_CALLBACK:
+        await query.answer(
+            "Tap the channel button to join, then check your membership.",
+            show_alert=True,
+        )
+        return
+
+    if query.data != CHECK_CALLBACK:
+        return
+
+    if await is_member(update, context):
+        await query.edit_message_text(
+            "✅ Membership confirmed!\n"
+            "Send /start or send a video link to use AyiMediaDownloader."
+        )
+    else:
+        await query.answer(
+            "I couldn’t confirm your membership yet. Join @AyiBots and try again.",
+            show_alert=True,
+        )
+        # ================= DOWNLOAD INFO =================
 
 def extract_info(url):
     with tempfile.TemporaryDirectory() as temp_dir:
@@ -176,10 +269,16 @@ def extract_info(url):
                 )
 
             return info
-        # ================= MESSAGE HANDLER =================
+
+
+# ================= MESSAGE HANDLER =================
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not update.message or not update.message.text:
+        return
+
+    # Check membership for every submitted link, not only /start.
+    if not await require_membership(update, context):
         return
 
     url = update.message.text.strip()
@@ -205,7 +304,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 InlineKeyboardButton("480p", callback_data="480"),
             ],
             [
-                InlineKeyboardButton("🎵 Download MP3", callback_data="mp3")
+                InlineKeyboardButton(
+                    "🎵 Download MP3",
+                    callback_data="mp3",
+                )
             ],
         ]
 
@@ -214,11 +316,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
-    except Exception:
+    except Exception as error:
         logger.exception("Media extraction failed")
         await msg.edit_text(
             "⚠️ An error occurred while processing your link.\n"
-            "Please try again later or contact the AyiMediaDownloader admin."
+            "Please try again later or contact the "
+            "AyiMediaDownloader admin."
         )
 
 
@@ -262,7 +365,8 @@ def download_media(url, quality, folder):
     files = [
         path
         for path in Path(folder).glob("media.*")
-        if path.is_file() and not path.name.endswith((".part", ".ytdl"))
+        if path.is_file()
+        and not path.name.endswith((".part", ".ytdl"))
     ]
 
     if not files:
@@ -274,11 +378,21 @@ def download_media(url, quality, folder):
         raise Exception("The file is larger than Telegram's size limit.")
 
     return str(result)
+
+
 # ================= BUTTON HANDLER =================
 
 async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+
+    # Membership might have changed after the link was submitted.
+    if not await is_member(update, context):
+        await query.edit_message_text(
+            "🔒 Please join @AyiBots to use AyiMediaDownloader.",
+            reply_markup=membership_keyboard(),
+        )
+        return
 
     quality = query.data
     url = context.user_data.get("url")
@@ -337,11 +451,12 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "✅ Your download is complete and the file was sent successfully."
         )
 
-    except Exception:
+    except Exception as error:
         logger.exception("Download failed")
         await query.edit_message_text(
             "⚠️ An error occurred while downloading your media.\n"
-            "Please try again later or contact the AyiMediaDownloader admin."
+            "Please try again later or contact the "
+            "AyiMediaDownloader admin."
         )
 
 
@@ -349,9 +464,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def error_handler(update, context):
     logger.error("Unhandled exception", exc_info=context.error)
-
-
-# ================= MAIN =================
+    # ================= MAIN =================
 
 def main():
     if not BOT_TOKEN:
@@ -373,9 +486,19 @@ def main():
 
     app = Application.builder().token(BOT_TOKEN).build()
 
+    # Handle membership-button callbacks before the download-quality callbacks.
+    app.add_handler(
+        CallbackQueryHandler(
+            membership_callback,
+            pattern=r"^membership:",
+        )
+    )
     app.add_handler(CommandHandler("start", start))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND,
+            handle_message,
+        )
     )
     app.add_handler(CallbackQueryHandler(button_callback))
     app.add_error_handler(error_handler)
@@ -397,6 +520,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-        
+    
