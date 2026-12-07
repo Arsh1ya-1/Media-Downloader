@@ -370,6 +370,11 @@ async def setwelcome_command(
     current_settings(context)["welcome"] = parts[1].strip()
     await update.effective_message.reply_text("✅ Welcome message updated.")
 
+async def support_command(update, context):
+    settings = current_settings(context)
+    await update.effective_message.reply_text(
+        f"For help, contact {settings['admin_contact']}."
+    )
 
 async def setcontact_command(
     update: Update,
@@ -802,7 +807,8 @@ def main():
     app.add_handler(CommandHandler("setchannel", setchannel_command))
     app.add_handler(CommandHandler("setwelcome", setwelcome_command))
     app.add_handler(CommandHandler("setcontact", setcontact_command))
-
+    app.add_handler(CommandHandler("support", support_command))
+    
     app.add_handler(
         MessageHandler(
             filters.TEXT & ~filters.COMMAND,
@@ -829,4 +835,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-    
