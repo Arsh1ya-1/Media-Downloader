@@ -161,7 +161,6 @@ def base_options(folder):
     if PROXY_URL:
         options["proxy"] = PROXY_URL
 
-    load_cookies(options, folder)
     return options
 
 
