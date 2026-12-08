@@ -162,6 +162,7 @@ def base_options(folder):
         options["proxy"] = PROXY_URL
 
     load_cookies(options, folder)
+    
     return options
 
 
@@ -836,4 +837,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
