@@ -528,13 +528,14 @@ def download_media(
             progress_callback(100)
 
     options.update(
-        {
-            "outtmpl": output,
-            "fragment_retries": 3,
-            "socket_timeout": 30,
-            "max_filesize": MAX_FILE_SIZE,
-            "overwrites": True,
-            "progress_hooks": [progress_hook],
+    {
+        "outtmpl": output,
+        "fragment_retries": 3,
+        "concurrent_fragment_downloads": 4,
+        "socket_timeout": 30,
+        "max_filesize": MAX_FILE_SIZE,
+        "overwrites": True,
+        "progress_hooks": [progress_hook],
         }
     )
 
